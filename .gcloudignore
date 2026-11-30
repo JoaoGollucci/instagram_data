@@ -1,0 +1,8 @@
+# Só o necessário para o build do Cloud Run Job sobe para o Cloud Build
+# (sem isso o gcloud enviaria tudo que não está no .gitignore: CSV de perfis, planilhas, notebooks...)
+*
+!Dockerfile
+!.dockerignore
+!requirements.txt
+!ig_client.py
+!processar_instagram.py

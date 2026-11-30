@@ -1,0 +1,4 @@
+avalie o conteúdo completo do repositório, o objetivo geral permance o mesmo que está descrito em todo_v1.
+o maior problema é que desde que foi feia esssa interação o serviço não conseguiu permanecer muito estável, a autenticação as vezes funciona, as vezes não, e a solução toda não funciona muito bem quando executada via cloud run
+
+verifique se com os recursos que tem disponível existem melhores opções que possam solucionar esse principais problemas e que disponibilizem a informação de forma mais simples. se possível, verificar como está a estrutura atual do instagram, para que ainda seja possível consultar o tipo de informação que é necesária para esse projeto.

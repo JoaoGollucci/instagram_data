@@ -1,0 +1,5 @@
+# Uso local: renovar_sessao.py (login com navegador) + job
+-r requirements.txt
+selenium>=4.20
+webdriver-manager>=4.0
+pyotp>=2.9

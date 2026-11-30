@@ -41,3 +41,8 @@ venv/
 ENV/
 env/
 .venv/
+# Saídas / cache locais
+output_final_*.csv
+# Backups do vim
+*~
+*.un~

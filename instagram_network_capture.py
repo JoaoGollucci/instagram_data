@@ -135,12 +135,39 @@ def _esta_em_tela_intermediaria(driver):
         return False
 
 
+def _tentar_preencher_totp(driver):
+    """Se IG_TOTP_SECRET estiver definido e houver campo de código na tela, preenche e envia."""
+    secret = os.getenv('IG_TOTP_SECRET', '').replace(' ', '')
+    if not secret:
+        return False
+    try:
+        campo = driver.find_element(By.XPATH, "//input[@name='verificationCode' or @name='security_code' or @id='security_code' or @autocomplete='one-time-code']")
+    except Exception:
+        return False
+    try:
+        import pyotp
+        campo.clear()
+        campo.send_keys(pyotp.TOTP(secret).now())
+        try:
+            driver.find_element(By.XPATH, "//button[@type='submit'] | //button[contains(., 'Confirmar') or contains(., 'Confirm')]").click()
+        except Exception:
+            from selenium.webdriver.common.keys import Keys
+            campo.send_keys(Keys.ENTER)
+        print("  → Código 2FA (TOTP) preenchido automaticamente")
+        time.sleep(5)
+        return True
+    except Exception as e:
+        print(f"  ⚠ Falha ao preencher TOTP: {str(e)[:80]}")
+        return False
+
+
 def aguardar_login_ou_2fa(driver, timeout=300):
     """Aguarda login com detecção inteligente de 2FA/captcha.
     Retorna: 'sucesso', 'erro_credenciais', 'timeout' ou 'timeout_2fa'."""
     inicio = time.time()
     estado_anterior = None
     em_2fa = False
+    totp_tentativas = 0
 
     while (time.time() - inicio) < timeout:
         try:
@@ -155,10 +182,14 @@ def aguardar_login_ou_2fa(driver, timeout=300):
             if _esta_em_tela_intermediaria(driver):
                 estado = "2fa"
                 em_2fa = True
+                if totp_tentativas < 2 and _tentar_preencher_totp(driver):
+                    totp_tentativas += 1
+                    continue
             elif "login" in url or "accounts" in url:
                 # Verificar se há erro de credenciais
                 try:
-                    driver.find_element(By.XPATH, "//*[contains(text(), 'senha') or contains(text(), 'password') or contains(text(), 'incorret')]")
+                    # Só a mensagem de erro real - a página sempre tem "Esqueceu a senha?"/"Forgot password?"
+                    driver.find_element(By.XPATH, "//*[@id='slfErrorAlert' or @role='alert'][normalize-space()] | //*[contains(text(), 'incorret') or contains(text(), 'incorrect')]")
                     estado = "erro_credenciais"
                 except Exception:
                     estado = "login"
@@ -409,25 +440,44 @@ def capturar_stories_usuario(driver, username, delay=3, output_folder="."):
         return False
 
 
-def capturar_multiplas_paginas(lista_usuarios, usuario_login, senha_login, delay=3, max_tentativas_login=3, output_folder="."):
-    """Captura stories de múltiplos usuários"""
-    
-    # Configurar Chrome
+USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+
+
+def _encerrar_chrome_orfao(profile_path):
+    """Mata Chrome/chromedriver presos ao perfil (só Windows) e remove lock files."""
+    if os.name == 'nt':
+        for proc in ['chrome.exe', 'chromedriver.exe']:
+            subprocess.run(['taskkill', '/F', '/IM', proc, '/T'],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(3)
+    for lock in glob.glob(os.path.join(profile_path, 'Singleton*')):
+        try:
+            os.remove(lock)
+        except Exception:
+            pass
+
+
+def criar_driver(headless=None):
+    """Cria o Chrome com logs de performance e perfil persistente opcional (CHROME_PROFILE_DIR).
+    Retorna (driver, chrome_options, chrome_profile) ou (None, None, None) em caso de falha."""
+    if headless is None:
+        headless = os.getenv('HEADLESS', 'false').lower() == 'true'
     chrome_options = Options()
-    # chrome_options.add_argument('--headless=new')
+    if headless:
+        chrome_options.add_argument('--headless=new')
+        # UA real do headless contém "HeadlessChrome"; fora do headless usa o UA verdadeiro do navegador
+        chrome_options.add_argument(f'--user-agent={USER_AGENT}')
     chrome_options.add_argument('--window-size=1920,1080')
     chrome_options.add_argument('--start-maximized')
     chrome_options.add_argument('--no-sandbox')
     chrome_options.add_argument('--disable-dev-shm-usage')
-    chrome_options.add_argument('--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36')
     chrome_options.set_capability('goog:loggingPrefs', {'performance': 'ALL'})
-    
-    # Perfil persistente do Chrome (mantém sessão entre execuções)
+
     chrome_profile = os.getenv('CHROME_PROFILE_DIR', '')
+    profile_path = os.path.abspath(chrome_profile) if chrome_profile else ''
     if chrome_profile:
-        profile_path = os.path.abspath(chrome_profile)
         os.makedirs(profile_path, exist_ok=True)
-        # Verificar integridade do perfil (Preferences corrompido impede o Chrome de abrir)
+        # Preferences corrompido impede o Chrome de abrir
         prefs_file = os.path.join(profile_path, 'Default', 'Preferences')
         if os.path.exists(prefs_file):
             try:
@@ -438,73 +488,37 @@ def capturar_multiplas_paginas(lista_usuarios, usuario_login, senha_login, delay
                 import shutil
                 shutil.rmtree(profile_path, ignore_errors=True)
                 os.makedirs(profile_path, exist_ok=True)
-        # Remover lock files de execução anterior
-        for lock in glob.glob(os.path.join(profile_path, 'Singleton*')):
-            try:
-                os.remove(lock)
-            except Exception:
-                pass
         chrome_options.add_argument(f'--user-data-dir={profile_path}')
         print(f"Perfil Chrome: {profile_path}")
+        _encerrar_chrome_orfao(profile_path)
+
+    for tentativa in range(3):
+        try:
+            service = Service(ChromeDriverManager().install())
+            return webdriver.Chrome(service=service, options=chrome_options), chrome_options, chrome_profile
+        except Exception as e:
+            erro = str(e).split('\n')[0][:100]
+            if tentativa < 2:
+                print(f"  ⚠ Erro ao iniciar navegador: {erro}")
+                print(f"  Tentando novamente ({tentativa + 2}/3)...")
+                if chrome_profile:
+                    _encerrar_chrome_orfao(profile_path)
+            else:
+                print(f"  ✗ Não foi possível iniciar o navegador: {erro}")
+    return None, None, None
+
+
+def capturar_multiplas_paginas(lista_usuarios, usuario_login, senha_login, delay=3, max_tentativas_login=3, output_folder="."):
+    """Captura stories de múltiplos usuários"""
     
     driver = None
-    
+
     try:
         print(f"Iniciando... [{len(lista_usuarios)} páginas]\n")
-        
-        # Encerrar processos órfãos que podem travar o perfil
-        if chrome_profile:
-            try:
-                subprocess.run(
-                    ['taskkill', '/F', '/IM', 'chrome.exe', '/T'],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                )
-                subprocess.run(
-                    ['taskkill', '/F', '/IM', 'chromedriver.exe', '/T'],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                )
-                time.sleep(3)
-                # Limpar lock files restantes
-                for lock in glob.glob(os.path.join(profile_path, 'Singleton*')):
-                    try:
-                        os.remove(lock)
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-        
-        # Criar driver (com retry em caso de SessionNotCreatedException)
-        driver_criado = False
-        for tentativa_driver in range(3):
-            try:
-                service = Service(ChromeDriverManager().install())
-                driver = webdriver.Chrome(service=service, options=chrome_options)
-                driver_criado = True
-                break
-            except Exception as e:
-                erro = str(e).split('\n')[0][:100]
-                if tentativa_driver < 2:
-                    print(f"  ⚠ Erro ao iniciar navegador: {erro}")
-                    print(f"  Tentando novamente ({tentativa_driver + 2}/3)...")
-                    # Matar tudo e limpar antes de tentar novamente
-                    for proc in ['chrome.exe', 'chromedriver.exe']:
-                        subprocess.run(
-                            ['taskkill', '/F', '/IM', proc, '/T'],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                        )
-                    time.sleep(3)
-                    for lock in glob.glob(os.path.join(profile_path, 'Singleton*')) if chrome_profile else []:
-                        try:
-                            os.remove(lock)
-                        except Exception:
-                            pass
-                else:
-                    print(f"  ✗ Não foi possível iniciar o navegador: {erro}")
-                    return
-        
-        if not driver_criado:
+        driver, chrome_options, chrome_profile = criar_driver()
+        if driver is None:
             return
-        
+
         # Verificar se já existe sessão ativa (perfil persistente ou cookies)
         login_sucesso = False
         
@@ -600,20 +614,8 @@ def capturar_multiplas_paginas(lista_usuarios, usuario_login, senha_login, delay
 
 
 if __name__ == "__main__":
-    # Credenciais de login
-    usuario_login = "testdevjg"
-    senha_login = "Evalleiford10"
-    
-    # Lista de páginas para capturar
-    lista_usuarios = [
-        "sensacional",
-        "despertei"
-        # Adicione mais usuários aqui
-        # "usuario2",
-        # "usuario3",
-    ]
-    
-    # Delay entre consultas (em segundos)
-    delay = 5
-    
-    capturar_multiplas_paginas(lista_usuarios, usuario_login, senha_login, delay)
+    # Uso legado (local): captura via navegador. O fluxo principal agora é processar_instagram.py + ig_client.py
+    import sys
+    from dotenv import load_dotenv
+    load_dotenv()
+    capturar_multiplas_paginas(sys.argv[1:] or ["despertei"], os.getenv("LOGIN"), os.getenv("SENHA"), delay=5)

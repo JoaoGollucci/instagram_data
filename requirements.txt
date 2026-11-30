@@ -1,0 +1,6 @@
+# Job diário (Cloud Run) - sem navegador
+curl_cffi>=0.17
+pandas>=2.2
+python-dotenv>=1.0
+google-cloud-storage>=2.18
+google-cloud-secret-manager>=2.20
