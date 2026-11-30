@@ -1,7 +1,7 @@
 # Deploy — Cloud Run Job
 
 ## Como funciona
-- **`processar_instagram.py`** (job diário, Cloud Run): usa a sessão salva, baixa `/stories/{perfil}/` por HTTP como uma navegação normal (o HTML traz o JSON `xdt_api__v1__feed__reels_media` com os `story_link_stickers`) e grava `instagram/output_final_YYYYMMDD.csv` no GCS com todas as colunas do CSV de entrada + `origin` e `date` (uma linha por perfil × origem encontrada). **Nunca faz login.**
+- **`processar_instagram.py`** (job diário, Cloud Run): usa a sessão salva, baixa `/stories/{perfil}/` por HTTP como uma navegação normal (o HTML traz o JSON `xdt_api__v1__feed__reels_media` com os `story_link_stickers`) e grava `instagram/output_final_YYYYMMDD.csv` no GCS com todas as colunas do CSV de entrada + `origin` e `date` (uma linha por perfil × origem encontrada). **Nunca faz login.** Nenhum JSON bruto é guardado.
 - **`renovar_sessao.py`** (local, raramente): login no Chrome (2FA via TOTP automático, se configurado), testa os endpoints e publica a sessão no Secret Manager.
 - Exit codes: **3** = sessão caiu → rodar `python renovar_sessao.py` | **4** = Instagram mudou a página → revisar `extrair_reels_do_html`.
 - Perfis renomeados/removidos aparecem no log como "perfil indisponível" (não derrubam o job).
@@ -18,8 +18,9 @@ gcloud secrets add-iam-policy-binding ig-session --member=serviceAccount:$SA \
 gcloud storage buckets add-iam-policy-binding gs://$BUCKET --member=serviceAccount:$SA \
   --role=roles/storage.objectAdmin
 
-# CSV de perfis no bucket (caminho padrão definido no Dockerfile: PERFIS_PATH)
-gcloud storage cp perfis_instagram_nov_2026.csv gs://$BUCKET/instagram/config/perfis_instagram.csv
+# CSV de perfis: o job usa o .csv mais recente de instagram/config/ (PERFIS_PATH no Dockerfile).
+# Para atualizar a base, basta subir o arquivo novo nessa pasta.
+gcloud storage cp perfis_instagram_nov_2026.csv gs://$BUCKET/instagram/config/
 ```
 
 ## Primeira sessão (local)

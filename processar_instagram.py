@@ -137,15 +137,38 @@ def extrair_handles(valor):
     return validos, invalidos
 
 
+def resolver_arquivo_perfis(caminho):
+    """Arquivo -> ele mesmo. Pasta (termina em '/' ou é diretório local) -> o .csv mais recente dentro dela
+    (sem descer em subpastas). Assim basta subir o CSV do mês na pasta, sem reconfigurar o job."""
+    if caminho.startswith('gs://'):
+        if not caminho.endswith('/'):
+            return caminho
+        from google.cloud import storage
+        bucket, _, prefixo = caminho[len('gs://'):].partition('/')
+        blobs = [b for b in storage.Client().list_blobs(bucket, prefix=prefixo, delimiter='/')
+                 if b.name.lower().endswith('.csv')]
+        if not blobs:
+            raise FileNotFoundError(f"Nenhum .csv em {caminho}")
+        return f"gs://{bucket}/{max(blobs, key=lambda b: b.updated).name}"
+    if os.path.isdir(caminho):
+        csvs = [os.path.join(caminho, f) for f in os.listdir(caminho) if f.lower().endswith('.csv')]
+        if not csvs:
+            raise FileNotFoundError(f"Nenhum .csv em {caminho}")
+        return max(csvs, key=os.path.getmtime)
+    return caminho
+
+
 def carregar_perfis():
-    """Lê o CSV de entrada (local ou gs://) mantendo todas as colunas; adiciona `_handles`."""
-    if PERFIS_PATH.startswith('gs://'):
-        texto = _gcs_blob(PERFIS_PATH).download_as_bytes().decode('utf-8-sig')
+    """Lê o CSV de entrada (local ou gs://, arquivo ou pasta) mantendo todas as colunas; adiciona `_handles`."""
+    arquivo = resolver_arquivo_perfis(PERFIS_PATH)
+    print(f"📄 Perfis: {arquivo}")
+    if arquivo.startswith('gs://'):
+        texto = _gcs_blob(arquivo).download_as_bytes().decode('utf-8-sig')
         df = pd.read_csv(io.StringIO(texto), dtype=str, keep_default_na=False)
     else:
-        df = pd.read_csv(PERFIS_PATH, dtype=str, keep_default_na=False, encoding='utf-8-sig')
+        df = pd.read_csv(arquivo, dtype=str, keep_default_na=False, encoding='utf-8-sig')
     if COLUNA_INSTAGRAM not in df.columns:
-        raise ValueError(f"Coluna '{COLUNA_INSTAGRAM}' não encontrada em {PERFIS_PATH}: {list(df.columns)}")
+        raise ValueError(f"Coluna '{COLUNA_INSTAGRAM}' não encontrada em {arquivo}: {list(df.columns)}")
     extraidos = df[COLUNA_INSTAGRAM].map(extrair_handles)
     df['_handles'] = extraidos.map(lambda x: x[0])
     invalidos = [(v, inv) for v, (_, inv) in zip(df[COLUNA_INSTAGRAM], extraidos) if inv]
@@ -250,7 +273,7 @@ def main(upload=True):
 
     perfis = carregar_perfis()
     usernames = list(dict.fromkeys(h for hs in perfis['_handles'] for h in hs))  # únicos, na ordem
-    print(f"✓ {len(perfis)} linhas em {PERFIS_PATH} -> {len(usernames)} perfis únicos para consultar")
+    print(f"✓ {len(perfis)} linhas -> {len(usernames)} perfis únicos para consultar")
 
     client = InstagramClient(carregar_sessao())
     conta = client.validar_sessao()
