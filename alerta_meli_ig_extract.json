@@ -1,0 +1,26 @@
+{
+  "displayName": "meli-ig-extract - falha na execu\u00e7\u00e3o",
+  "documentation": {
+    "mimeType": "text/markdown",
+    "content": "O job **meli-ig-extract** (Cloud Run, us-central1) falhou ou o agendamento n\u00e3o conseguiu disparar.\n\n- **SESS\u00c3O INV\u00c1LIDA** (exit 3): rodar localmente `python renovar_sessao.py alvorada_mental` e depois `gcloud run jobs execute meli-ig-extract --region us-central1`.\n- **ESTRUTURA DO INSTAGRAM MUDOU** (exit 4): revisar `extrair_reels_do_html` em `ig_client.py`.\n- Outro erro (exit 1): ver o traceback nos logs da execu\u00e7\u00e3o.\n\nSe o CSV chegou no GCS mas a carga no BigQuery falhou: `python processar_instagram.py --carregar-bq gs://projeto-meli-teste/instagram/output_final_YYYYMMDD.csv`."
+  },
+  "combiner": "OR",
+  "conditions": [
+    {
+      "displayName": "Erro no job ou no agendamento",
+      "conditionMatchedLog": {
+        "filter": "(resource.type=\"cloud_run_job\" AND resource.labels.job_name=\"meli-ig-extract\" AND (severity>=ERROR OR textPayload:\"SESS\u00c3O INV\u00c1LIDA\" OR textPayload:\"ESTRUTURA DO INSTAGRAM MUDOU\" OR (textPayload:\"Container called exit(\" AND NOT textPayload:\"exit(0)\"))) OR (resource.type=\"cloud_scheduler_job\" AND resource.labels.job_id=\"meli-ig-extract-scheduler-trigger\" AND severity>=ERROR)"
+      }
+    }
+  ],
+  "alertStrategy": {
+    "notificationRateLimit": {
+      "period": "3600s"
+    },
+    "autoClose": "86400s"
+  },
+  "notificationChannels": [
+    "projects/gauge-prod/notificationChannels/14089703048063640764"
+  ],
+  "severity": "ERROR"
+}

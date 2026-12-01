@@ -5,6 +5,7 @@ Exit codes: 0 = ok | 1 = erro inesperado | 3 = sessão inválida (rodar renovar_
             4 = página do Instagram mudou de estrutura (revisar extrair_reels_do_html)
 
 Uso local:  python processar_instagram.py [--sem-upload]
+            python processar_instagram.py --carregar-bq gs://.../output_final_YYYYMMDD.csv  (só recarga no BQ)
 """
 import io
 import collections
@@ -33,6 +34,7 @@ JSON_FOLDER = os.getenv('JSON_FOLDER', 'teste_json')
 ORIGEM_PADRAO = 'Outros'  # link com domínio não mapeado
 OUTPUT_FOLDER = 'instagram'
 MANTER_ARQUIVOS_BRUTOS = os.getenv('MANTER_ARQUIVOS_BRUTOS', 'false').lower() == 'true'
+BQ_TABLE = os.getenv('BQ_TABLE', '')  # projeto.dataset.tabela particionada por `date`; vazio = não carrega
 
 # Origem -> domínios. Casa o domínio exato e qualquer subdomínio (www., produto., etc.).
 # Links de domínio não listado entram como ORIGEM_PADRAO ('Outros').
@@ -111,6 +113,30 @@ def escrever_json(caminho, dados):
 def upload_to_gcs(bucket_name, source_file, destination_blob):
     _gcs_blob(f"gs://{bucket_name}/{destination_blob}").upload_from_filename(source_file)
     print(f"✓ Arquivo enviado para: gs://{bucket_name}/{destination_blob}")
+
+
+def carregar_bigquery(uri, tabela):
+    """Substitui a partição do dia (data do nome output_final_YYYYMMDD.csv) pelo conteúdo do CSV.
+
+    WRITE_TRUNCATE na partição: rodar de novo no mesmo dia substitui em vez de duplicar.
+    As colunas entram por posição na ordem do schema da tabela (os nomes do CSV são ignorados),
+    então a quantidade de colunas precisa bater, senão os dados entrariam deslocados.
+    """
+    from google.cloud import bigquery
+    dia = re.search(r'(\d{8})\.csv$', uri).group(1)
+    client = bigquery.Client(project=tabela.split('.')[0])
+
+    cabecalho = _gcs_blob(uri).download_as_bytes(start=0, end=4095).decode('utf-8-sig').splitlines()[0]
+    n_csv, n_tabela = len(cabecalho.split(',')), len(client.get_table(tabela).schema)
+    if n_csv != n_tabela:
+        raise RuntimeError(f"CSV tem {n_csv} colunas e {tabela} tem {n_tabela}: ajuste a tabela ou o "
+                           f"CSV de perfis antes de carregar ({uri})")
+
+    config = bigquery.LoadJobConfig(source_format=bigquery.SourceFormat.CSV, skip_leading_rows=1,
+                                    write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE)
+    job = client.load_table_from_uri(uri, f"{tabela}${dia}", job_config=config)
+    job.result()
+    print(f"✓ BigQuery: {job.output_rows} linhas em {tabela} (partição {dia})")
 
 
 # ---------------------------------------------------------------- perfis
@@ -305,6 +331,8 @@ def main(upload=True):
     if upload:
         upload_to_gcs(BUCKET_NAME, csv_filename, f"{OUTPUT_FOLDER}/{csv_filename}")
         os.remove(csv_filename)
+        if BQ_TABLE:
+            carregar_bigquery(f"gs://{BUCKET_NAME}/{OUTPUT_FOLDER}/{csv_filename}", BQ_TABLE)
 
     print("=" * 60)
     print("✅ PROCESSAMENTO CONCLUÍDO COM SUCESSO")
@@ -312,6 +340,14 @@ def main(upload=True):
 
 
 if __name__ == '__main__':
+    if '--carregar-bq' in sys.argv:
+        # Recarga manual de arquivos já no GCS (sem coletar):
+        #   python processar_instagram.py --carregar-bq gs://.../output_final_YYYYMMDD.csv [...]
+        if not BQ_TABLE:
+            sys.exit("Defina BQ_TABLE (projeto.dataset.tabela)")
+        for uri in sys.argv[sys.argv.index('--carregar-bq') + 1:]:
+            carregar_bigquery(uri, BQ_TABLE)
+        sys.exit(0)
     try:
         main(upload='--sem-upload' not in sys.argv)
     except SessaoInvalida as e:
