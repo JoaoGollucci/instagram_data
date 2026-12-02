@@ -132,8 +132,10 @@ def carregar_bigquery(uri, tabela):
         raise RuntimeError(f"CSV tem {n_csv} colunas e {tabela} tem {n_tabela}: ajuste a tabela ou o "
                            f"CSV de perfis antes de carregar ({uri})")
 
+    # CREATE_NEVER: a tabela já existe; sem isso o load exige bigquery.tables.create no dataset inteiro
     config = bigquery.LoadJobConfig(source_format=bigquery.SourceFormat.CSV, skip_leading_rows=1,
-                                    write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE)
+                                    write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE,
+                                    create_disposition=bigquery.CreateDisposition.CREATE_NEVER)
     job = client.load_table_from_uri(uri, f"{tabela}${dia}", job_config=config)
     job.result()
     print(f"✓ BigQuery: {job.output_rows} linhas em {tabela} (partição {dia})")
