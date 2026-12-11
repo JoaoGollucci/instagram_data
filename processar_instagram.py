@@ -7,8 +7,10 @@ Exit codes: 0 = ok | 1 = erro inesperado | 3 = sessão inválida (rodar renovar_
 Uso local:  python processar_instagram.py [--sem-upload]
             python processar_instagram.py --carregar-bq gs://.../output_final_YYYYMMDD.csv  (só recarga no BQ)
 """
-import io
+import base64
 import collections
+import hashlib
+import io
 import json
 import os
 import re
@@ -227,33 +229,54 @@ def dominio(url):
     return host[4:] if host.startswith('www.') else host
 
 
+def link_publicado(url):
+    """Link como o perfil publicou: sem o redirect do Instagram e sem o fbclid, que muda a cada
+    visualização (o mesmo link pareceria novo todo dia). Os parâmetros de afiliado são mantidos."""
+    p = urlparse(url)
+    if p.netloc.lower().endswith('l.instagram.com'):
+        url = (parse_qs(p.query).get('u') or [url])[0]
+    url = re.sub(r'(?<=[?&])fbclid=[^&#]*&?', '', url)
+    return re.sub(r'[?&](?=#|$)', '', url)
+
+
 def extrair_links(reel):
-    """[(username, url_destino, dominio)] de todos os stickers de link de um reel."""
+    """[(username, link_publicado, dominio)] de todos os stickers de link de um reel."""
     username = (reel.get('user') or {}).get('username')
     saida = []
     for item in reel.get('items') or []:
         for sticker in item.get('story_link_stickers') or []:
             url = (sticker.get('story_link') or {}).get('url')
             if url:
-                saida.append((username, url_destino(url), dominio(url)))
+                saida.append((username, link_publicado(url), dominio(url)))
     return saida
 
 
+def gerar_id(valores):
+    """ID curto do registro: 12 caracteres (a-z, 2-7) do SHA-256 de todas as colunas.
+    É determinístico: reprocessar o mesmo dia gera os mesmos IDs."""
+    digest = hashlib.sha256('|'.join(map(str, valores)).encode('utf-8')).digest()
+    return base64.b32encode(digest).decode('ascii')[:12].lower()
+
+
 def montar_csv(resultados, perfis):
-    """Uma linha por (linha do CSV de entrada, origem encontrada), com todas as colunas de entrada
-    + `origin` e `date`. Links de domínio não mapeado entram como 'Outros'; perfis sem nenhum
-    sticker de link não entram."""
-    origens_por_handle = {
-        h: {origem(d) or ORIGEM_PADRAO for reel in reels for (_, _, d) in extrair_links(reel)}
+    """Uma linha por (linha do CSV de entrada, link distinto), com todas as colunas de entrada
+    + `origin`, `date`, `promo_link` e `id`. Links de domínio não mapeado entram como 'Outros';
+    perfis sem nenhum sticker de link não entram."""
+    links_por_handle = {
+        h: {(origem(d) or ORIGEM_PADRAO, link) for reel in reels for (_, link, d) in extrair_links(reel)}
         for h, reels in resultados.items()
     }
     colunas = [c for c in perfis.columns if c != '_handles']
     linhas = []
     for _, row in perfis.iterrows():
-        origens = set().union(*(origens_por_handle.get(h, set()) for h in row['_handles']))
-        for loja in sorted(origens):
-            linhas.append({**{c: row[c] for c in colunas}, 'origin': loja, 'date': hoje.strftime('%Y-%m-%d')})
-    return pd.DataFrame(linhas, columns=colunas + ['origin', 'date']).drop_duplicates().reset_index(drop=True)
+        links = set().union(*(links_por_handle.get(h, set()) for h in row['_handles']))
+        for loja, link in sorted(links):
+            linhas.append({**{c: row[c] for c in colunas}, 'origin': loja,
+                           'date': hoje.strftime('%Y-%m-%d'), 'promo_link': link})
+    df = pd.DataFrame(linhas, columns=colunas + ['origin', 'date', 'promo_link'])
+    df = df.drop_duplicates().reset_index(drop=True)
+    df['id'] = [gerar_id(v) for v in df.itertuples(index=False, name=None)]
+    return df
 
 
 # ---------------------------------------------------------------- coleta

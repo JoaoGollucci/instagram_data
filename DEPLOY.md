@@ -1,7 +1,7 @@
 # Deploy — Cloud Run Job `meli-ig-extract`
 
 ## Como funciona
-- **`processar_instagram.py`** (job diário, Cloud Run): usa a sessão salva, baixa `/stories/{perfil}/` por HTTP como uma navegação normal (o HTML traz o JSON `xdt_api__v1__feed__reels_media` com os `story_link_stickers`) e grava `instagram/output_final_YYYYMMDD.csv` no GCS com todas as colunas do CSV de entrada + `origin` e `date` (uma linha por perfil × origem encontrada). Em seguida carrega o CSV na partição do dia da tabela `BQ_TABLE` (substitui a partição, então rodar de novo no mesmo dia não duplica). **Nunca faz login.** Nenhum JSON bruto é guardado.
+- **`processar_instagram.py`** (job diário, Cloud Run): usa a sessão salva, baixa `/stories/{perfil}/` por HTTP como uma navegação normal (o HTML traz o JSON `xdt_api__v1__feed__reels_media` com os `story_link_stickers`) e grava `instagram/output_final_YYYYMMDD.csv` no GCS com todas as colunas do CSV de entrada + `origin`, `date`, `promo_link` e `id` (uma linha por perfil × link distinto). Em seguida carrega o CSV na partição do dia da tabela `BQ_TABLE` (substitui a partição, então rodar de novo no mesmo dia não duplica). **Nunca faz login.** Nenhum JSON bruto é guardado.
 - **`renovar_sessao.py`** (local, raramente): login no Chrome (2FA via TOTP automático, se configurado), testa os endpoints e publica a sessão no Secret Manager.
 - Exit codes: **3** = sessão caiu → rodar `python renovar_sessao.py` | **4** = Instagram mudou a página → revisar `extrair_reels_do_html`.
 - Perfis renomeados/removidos aparecem no log como "perfil indisponível" (não derrubam o job).
@@ -19,6 +19,10 @@
 | Alerta | política "meli-ig-extract - falha na execução" (`alerta_meli_ig_extract.json`) → e-mail |
 
 As colunas do CSV entram no BigQuery **por posição** (perfil_social→aff_id, tien→tier, ...). Se o CSV de perfis ganhar ou perder colunas, a carga falha com mensagem clara (alerta) e a tabela precisa ser ajustada.
+
+- **`promo_link`**: link do sticker como publicado, sem o redirect do Instagram e sem o `fbclid` (muda a cada visualização).
+- **`id`**: 12 caracteres do SHA-256 de todas as colunas; reprocessar o mesmo dia com os mesmos dados gera os mesmos IDs.
+- Até 2026-12-11 a tabela tinha uma linha por perfil × **origem**, sem `promo_link` (NULL). Para comparar com esse período, use `COUNT(DISTINCT CONCAT(aff_id, instagram, origin))`. Os CSVs dessa época têm 7 colunas e não podem mais ser recarregados com `--carregar-bq`.
 
 ## Permissões da service account do job
 ```bash
